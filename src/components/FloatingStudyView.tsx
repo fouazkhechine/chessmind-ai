@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { ClipboardPaste, FlipVertical2, ImagePlus, RotateCcw, Undo2 } from 'lucide-react';
+import { Camera, ClipboardPaste, FlipVertical2, ImagePlus, RotateCcw, Undo2 } from 'lucide-react';
 import type { EngineLine, EngineSettings, EngineStatus } from '../types/chess';
 import { getSharedEngine } from '../engine/stockfishEngine';
 import { formatEval } from '../engine/scoreUtils';
@@ -26,6 +26,7 @@ import { getPieceTemplates } from '../chess/pieceTemplates';
  */
 interface ChessMindImportBridge {
   openImagePicker(): void;
+  openTrainingCapture(): void;
 }
 
 declare global {
@@ -124,6 +125,7 @@ export function FloatingStudyView() {
   const [imported, setImported] = useState<ImportedBoard | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [correctingSquare, setCorrectingSquare] = useState<string | null>(null);
+  const [trainingAttested, setTrainingAttested] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const sideToMoveRef = useRef(sideToMove);
   useEffect(() => {
@@ -333,9 +335,13 @@ export function FloatingStudyView() {
   // Android floating bubble: the native side delivers the picked image here.
   useEffect(() => {
     window.__chessmindImportedImage = (dataUrl: string) => {
+      setTrainingAttested(false);
       void recognizeImageUrl(dataUrl);
     };
-    window.__chessmindImportCancelled = () => setImportStatus(null);
+    window.__chessmindImportCancelled = () => {
+      setTrainingAttested(false);
+      setImportStatus(null);
+    };
     return () => {
       delete window.__chessmindImportedImage;
       delete window.__chessmindImportCancelled;
@@ -349,6 +355,12 @@ export function FloatingStudyView() {
     } else {
       fileInputRef.current?.click();
     }
+  }
+
+  function captureTrainingBoard() {
+    if (!trainingAttested || !window.ChessMindImport?.openTrainingCapture) return;
+    setImportStatus('Capturing one training frame…');
+    window.ChessMindImport.openTrainingCapture();
   }
 
   function handleImageFile(file: File | undefined | null) {
@@ -499,6 +511,32 @@ export function FloatingStudyView() {
             e.target.value = '';
           }}
         />
+      </div>
+
+      {/* Live training snapshot: one deliberate frame, analysed and drawn
+          in this study view. No continuous capture or tracking. */}
+      <div className="rounded-lg bg-slate-900/80 border border-slate-800 px-2.5 py-1.5 space-y-1.5">
+        <label className="flex items-start gap-1.5 text-[10px] text-slate-300 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={trainingAttested}
+            onChange={(e) => setTrainingAttested(e.target.checked)}
+            className="mt-0.5 accent-emerald-500"
+          />
+          <span>
+            This is an authorized training/analysis session — not a live game.
+            Capture grabs one frame; the position, best-move arrow and eval are
+            drawn here in the study view.
+          </span>
+        </label>
+        <button
+          onClick={captureTrainingBoard}
+          disabled={!trainingAttested}
+          className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500 text-slate-950 font-semibold text-[10px] cursor-pointer disabled:cursor-not-allowed"
+        >
+          <Camera className="w-3.5 h-3.5" />
+          Capture training board
+        </button>
       </div>
 
       {importStatus && (

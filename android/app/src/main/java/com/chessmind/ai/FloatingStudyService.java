@@ -8,15 +8,26 @@ import android.app.PendingIntent;
 import android.app.Service;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.media.Image;
+import android.media.ImageReader;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
 import android.os.IBinder;
 import android.util.DisplayMetrics;
+import android.util.Base64;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.Display;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
@@ -30,18 +41,26 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.net.URLEncoder;
 
 /**
  * Independent floating study assistant bubble & compact study board window.
- * Does NOT use MediaProjection and does NOT capture other apps' screens.
- * It studies manual FEN positions and board images the user explicitly
- * picks through the system image picker (see ImportImageActivity).
+ * Studies manual FEN positions, board images the user explicitly picks
+ * through the system image picker, and single-frame training snapshots
+ * the user deliberately captures after attesting an authorized training
+ * session (see TrainingCaptureActivity). Capture is one frame per tap,
+ * stopped immediately — never continuous monitoring of other apps.
  */
 public class FloatingStudyService extends Service {
     public static final String EXTRA_INITIAL_FEN = "extra_initial_fen";
+    static final String ACTION_TRAINING_CAPTURE_GRANTED =
+            "com.chessmind.ai.TRAINING_CAPTURE_GRANTED";
+    static final String EXTRA_CAPTURE_RESULT_CODE = "capture_result_code";
+    static final String EXTRA_CAPTURE_DATA = "capture_data";
     private static final String CHANNEL_ID = "chessmind_floating_study";
     private static final int NOTIFICATION_ID = 4102;
     private static final String STUDY_HOST = "chessmind-study.local";
@@ -57,6 +76,11 @@ public class FloatingStudyService extends Service {
     private WebView studyWebView;
     private boolean panelVisible = false;
     private String pendingFen = "";
+    private boolean captureInProgress = false;
+    private MediaProjection mediaProjection;
+    private VirtualDisplay virtualDisplay;
+    private ImageReader imageReader;
+    private HandlerThread captureThread;
 
     @Override
     public void onCreate() {
@@ -70,6 +94,12 @@ public class FloatingStudyService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && ACTION_TRAINING_CAPTURE_GRANTED.equals(intent.getAction())) {
+            int resultCode = intent.getIntExtra(EXTRA_CAPTURE_RESULT_CODE, 0);
+            Intent data = intent.getParcelableExtra(EXTRA_CAPTURE_DATA);
+            captureSingleTrainingFrame(resultCode, data);
+            return START_STICKY;
+        }
         if (intent != null && intent.hasExtra(EXTRA_INITIAL_FEN)) {
             String fen = intent.getStringExtra(EXTRA_INITIAL_FEN);
             if (fen != null && !fen.isEmpty()) {
@@ -83,6 +113,10 @@ public class FloatingStudyService extends Service {
     }
 
     private void startAsForeground() {
+        startAsForeground(false);
+    }
+
+    private void startAsForeground(boolean forMediaProjection) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel channel = new NotificationChannel(
                     CHANNEL_ID,
@@ -108,14 +142,23 @@ public class FloatingStudyService extends Service {
 
         Notification notification = builder
                 .setContentTitle("ChessMind Study Bubble")
-                .setContentText("Tap bubble to open standalone FEN study board")
+                .setContentText(forMediaProjection
+                        ? "Capturing one training board frame…"
+                        : "Tap bubble to open standalone FEN study board")
                 .setSmallIcon(R.mipmap.ic_launcher)
                 .setContentIntent(pendingIntent)
                 .setOngoing(true)
                 .build();
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            int type = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (forMediaProjection) {
+                type |= ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION;
+            }
+            startForeground(NOTIFICATION_ID, notification, type);
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && forMediaProjection) {
+            startForeground(NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
         } else {
             startForeground(NOTIFICATION_ID, notification);
         }
@@ -343,6 +386,189 @@ public class FloatingStudyService extends Service {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(intent);
         }
+
+        /**
+         * Starts a one-frame training capture. The study panel and bubble
+         * hide first so the board underneath is fully visible and ChessMind
+         * does not photograph itself; Android then shows its own consent
+         * dialog. The WebView only calls this after the user attests an
+         * authorized training session.
+         */
+        @JavascriptInterface
+        public void openTrainingCapture() {
+            if (captureInProgress) return;
+            captureInProgress = true;
+            if (studyWebView != null) {
+                studyWebView.post(() -> {
+                    hidePanel();
+                    if (bubbleView != null) bubbleView.setVisibility(View.GONE);
+                    Intent intent = new Intent(
+                            FloatingStudyService.this, TrainingCaptureActivity.class);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                });
+            } else {
+                captureInProgress = false;
+            }
+        }
+    }
+
+    private void restoreAfterCapture() {
+        captureInProgress = false;
+        if (bubbleView != null) bubbleView.setVisibility(View.VISIBLE);
+        if (panelView != null) {
+            panelView.setVisibility(View.VISIBLE);
+            panelVisible = true;
+        }
+    }
+
+    static void deliverCaptureCancelled() {
+        FloatingStudyService service = instance;
+        if (service == null) return;
+        if (service.studyWebView != null) {
+            service.studyWebView.post(() -> {
+                service.restoreAfterCapture();
+                if (service.studyWebView != null) {
+                    service.studyWebView.evaluateJavascript(
+                            "window.__chessmindImportCancelled && window.__chessmindImportCancelled()",
+                            null);
+                }
+            });
+        } else {
+            service.restoreAfterCapture();
+        }
+    }
+
+    /**
+     * Captures exactly one frame from the granted projection, delivers it
+     * to the study WebView through the same path as an imported image, and
+     * stops the projection. No frames are stored or streamed.
+     */
+    private void captureSingleTrainingFrame(int resultCode, Intent data) {
+        try {
+            // Android 14+ requires the mediaProjection foreground-service
+            // type to be active before the projection is created.
+            startAsForeground(true);
+            MediaProjectionManager manager = (MediaProjectionManager)
+                    getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (manager == null || data == null) throw new IllegalStateException("No projection");
+            mediaProjection = manager.getMediaProjection(resultCode, data);
+            mediaProjection.registerCallback(new MediaProjection.Callback() {
+                @Override
+                public void onStop() {
+                    cleanupCapture();
+                }
+            }, null);
+
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            int width = metrics.widthPixels;
+            int height = metrics.heightPixels;
+            int density = metrics.densityDpi;
+            Display display = windowManager.getDefaultDisplay();
+            if (display != null) {
+                DisplayMetrics real = new DisplayMetrics();
+                display.getRealMetrics(real);
+                width = real.widthPixels;
+                height = real.heightPixels;
+                density = real.densityDpi;
+            }
+
+            imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2);
+            captureThread = new HandlerThread("chessmind-training-capture");
+            captureThread.start();
+            Handler handler = new Handler(captureThread.getLooper());
+            virtualDisplay = mediaProjection.createVirtualDisplay(
+                    "ChessMindTrainingCapture",
+                    width, height, density,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    imageReader.getSurface(), null, handler);
+
+            // Let the consent dialog and our hidden overlay leave the frame.
+            handler.postDelayed(() -> {
+                String dataUrl = null;
+                try {
+                    Image image = imageReader != null ? imageReader.acquireLatestImage() : null;
+                    if (image != null) {
+                        dataUrl = imageToDataUrl(image);
+                        image.close();
+                    }
+                } catch (Exception ignored) {
+                }
+                finishCapture(dataUrl);
+            }, 650);
+        } catch (Exception e) {
+            finishCapture(null);
+        }
+    }
+
+    private String imageToDataUrl(Image image) {
+        Image.Plane plane = image.getPlanes()[0];
+        ByteBuffer buffer = plane.getBuffer();
+        int pixelStride = plane.getPixelStride();
+        int rowStride = plane.getRowStride();
+        int rowPadding = rowStride - pixelStride * image.getWidth();
+        Bitmap bitmap = Bitmap.createBitmap(
+                image.getWidth() + rowPadding / pixelStride,
+                image.getHeight(),
+                Bitmap.Config.ARGB_8888);
+        bitmap.copyPixelsFromBuffer(buffer);
+        if (rowPadding > 0) {
+            bitmap = Bitmap.createBitmap(bitmap, 0, 0, image.getWidth(), image.getHeight());
+        }
+        int max = Math.max(bitmap.getWidth(), bitmap.getHeight());
+        if (max > 1600) {
+            float scale = 1600f / max;
+            bitmap = Bitmap.createScaledBitmap(
+                    bitmap,
+                    Math.round(bitmap.getWidth() * scale),
+                    Math.round(bitmap.getHeight() * scale),
+                    true);
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out);
+        return "data:image/jpeg;base64,"
+                + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+    }
+
+    private void finishCapture(String dataUrl) {
+        cleanupCapture();
+        if (mediaProjection != null) {
+            try {
+                mediaProjection.stop();
+            } catch (Exception ignored) {
+            }
+            mediaProjection = null;
+        }
+        startAsForeground(false);
+        if (studyWebView != null) {
+            studyWebView.post(() -> {
+                restoreAfterCapture();
+                if (dataUrl != null) {
+                    deliverImportedImage(dataUrl);
+                } else if (studyWebView != null) {
+                    studyWebView.evaluateJavascript(
+                            "window.__chessmindImportCancelled && window.__chessmindImportCancelled()",
+                            null);
+                }
+            });
+        } else {
+            restoreAfterCapture();
+        }
+    }
+
+    private void cleanupCapture() {
+        if (virtualDisplay != null) {
+            virtualDisplay.release();
+            virtualDisplay = null;
+        }
+        if (imageReader != null) {
+            imageReader.close();
+            imageReader = null;
+        }
+        if (captureThread != null) {
+            captureThread.quitSafely();
+            captureThread = null;
+        }
     }
 
     static void deliverImportedImage(String dataUrl) {
@@ -426,6 +652,14 @@ public class FloatingStudyService extends Service {
         super.onDestroy();
         isRunning = false;
         if (instance == this) instance = null;
+        cleanupCapture();
+        if (mediaProjection != null) {
+            try {
+                mediaProjection.stop();
+            } catch (Exception ignored) {
+            }
+            mediaProjection = null;
+        }
         if (studyWebView != null) {
             studyWebView.destroy();
             studyWebView = null;
