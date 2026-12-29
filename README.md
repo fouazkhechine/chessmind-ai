@@ -13,6 +13,7 @@ A standalone, client-side chess analysis and training application powered by **S
 - **Evaluation Graph**: Interactive chart across all moves (click any point to jump to that ply).
 - **Play vs Stockfish**: Play as White or Black against Stockfish Skill Level `0–20` (~600–2900 Elo).
 - **Position Comparison**: Side-by-side FEN comparison with Stockfish eval, best move, PV, material balance, and delta.
+- **Board Image Import (Floating Study Assistant)**: Import a chessboard screenshot or photo you choose (system image picker, paste, or drag-and-drop); the board is detected and pieces are recognised into FEN entirely on-device, with a confidence score, flagged squares you can correct by tapping, side-to-move selection, and the best-move arrow + evaluation drawn on both the imported image and the study board. The app never captures your screen or other apps.
 - **PGN & FEN Import/Export + Library**: Import/export with validation, curated classic games, and `localStorage` persistence.
 
 ## Development
@@ -26,4 +27,4 @@ npm run preview  # Preview the production build locally
 
 ## Releases
 
-GitHub Actions automatically builds and attaches `chessmind-ai-web.zip` to a GitHub Release whenever a `v*` tag is pushed or the **Build & Release** workflow is run manually.
+GitHub Actions automatically builds and attaches `ChessMind-AI.apk` and `chessmind-ai-web.zip` to a GitHub Release whenever a `v*` tag is pushed or the **Build & Release** workflow is run manually.

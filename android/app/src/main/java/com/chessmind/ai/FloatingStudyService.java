@@ -22,6 +22,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -35,8 +36,9 @@ import java.net.URLEncoder;
 
 /**
  * Independent floating study assistant bubble & compact study board window.
- * Does NOT use MediaProjection, does NOT capture other apps' screens,
- * and operates purely as a standalone FEN study tool.
+ * Does NOT use MediaProjection and does NOT capture other apps' screens.
+ * It studies manual FEN positions and board images the user explicitly
+ * picks through the system image picker (see ImportImageActivity).
  */
 public class FloatingStudyService extends Service {
     public static final String EXTRA_INITIAL_FEN = "extra_initial_fen";
@@ -45,6 +47,7 @@ public class FloatingStudyService extends Service {
     private static final String STUDY_HOST = "chessmind-study.local";
 
     public static volatile boolean isRunning = false;
+    private static volatile FloatingStudyService instance;
 
     private WindowManager windowManager;
     private View bubbleView;
@@ -59,6 +62,7 @@ public class FloatingStudyService extends Service {
     public void onCreate() {
         super.onCreate();
         isRunning = true;
+        instance = this;
         windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
         startAsForeground();
         createBubble();
@@ -280,6 +284,7 @@ public class FloatingStudyService extends Service {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
+        studyWebView.addJavascriptInterface(new ImportBridge(), "ChessMindImport");
         settings.setMediaPlaybackRequiresUserGesture(true);
 
         studyWebView.setWebViewClient(new WebViewClient() {
@@ -324,6 +329,45 @@ public class FloatingStudyService extends Service {
         windowManager.addView(panelView, panelParams);
         loadStudyUrl();
         panelVisible = true;
+    }
+
+    /**
+     * JavaScript bridge for the study WebView. The overlay WebView cannot
+     * open a file picker itself, so this launches the system image picker
+     * for one user-chosen board screenshot/photo. Nothing is captured.
+     */
+    public class ImportBridge {
+        @JavascriptInterface
+        public void openImagePicker() {
+            Intent intent = new Intent(FloatingStudyService.this, ImportImageActivity.class);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        }
+    }
+
+    static void deliverImportedImage(String dataUrl) {
+        FloatingStudyService service = instance;
+        if (service == null || service.studyWebView == null) return;
+        // Base64 data URLs contain no quotes, so direct interpolation is safe.
+        String script = "window.__chessmindImportedImage && window.__chessmindImportedImage('"
+                + dataUrl + "')";
+        service.studyWebView.post(() -> {
+            if (service.studyWebView != null) {
+                service.studyWebView.evaluateJavascript(script, null);
+            }
+        });
+    }
+
+    static void deliverImportCancelled() {
+        FloatingStudyService service = instance;
+        if (service == null || service.studyWebView == null) return;
+        service.studyWebView.post(() -> {
+            if (service.studyWebView != null) {
+                service.studyWebView.evaluateJavascript(
+                        "window.__chessmindImportCancelled && window.__chessmindImportCancelled()",
+                        null);
+            }
+        });
     }
 
     private void loadStudyUrl() {
@@ -381,6 +425,7 @@ public class FloatingStudyService extends Service {
     public void onDestroy() {
         super.onDestroy();
         isRunning = false;
+        if (instance == this) instance = null;
         if (studyWebView != null) {
             studyWebView.destroy();
             studyWebView = null;
