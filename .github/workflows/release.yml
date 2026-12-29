@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v1.0.1)'
         required: false
-        default: 'v1.0.0'
+        default: 'v1.0.1'
 
 permissions:
   contents: write
@@ -30,15 +30,31 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Build production bundle
+      - name: Build production web bundle
         run: npm run build
 
-      - name: Package release archive
+      - name: Sync Capacitor Android project
+        run: npx cap sync android
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Build Android APK
+        working-directory: android
         run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Collect release artifacts
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk ChessMind-AI.apk
           cd dist
           zip -r ../chessmind-ai-web.zip .
           cd ..
-          ls -lh chessmind-ai-web.zip
+          ls -lh ChessMind-AI.apk chessmind-ai-web.zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -46,4 +62,6 @@ jobs:
           tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           name: ChessMind AI ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
           generate_release_notes: true
-          files: chessmind-ai-web.zip
+          files: |
+            ChessMind-AI.apk
+            chessmind-ai-web.zip

@@ -10,6 +10,9 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@capacitor/android": "^9.2.1",
+    "@capacitor/cli": "^8.7.2",
+    "@capacitor/core": "^9.2.1",
     "@tailwindcss/vite": "^4.3.5",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.96.0",
