@@ -1,0 +1,29 @@
+# ChessMind AI — Advanced Chess Assistant
+
+A standalone, client-side chess analysis and training application powered by **Stockfish 19 WebAssembly** (`stockfish-19-lite-single`), **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, **chess.js**, and **react-chessboard**.
+
+## Features
+
+- **Real Stockfish 19 WASM Engine**: Runs locally in a Web Worker (no backend or COOP/COEP headers required) with adjustable depth (`6–20`), MultiPV (`1–5`), centipawn & mate scores, and Start/Stop controls.
+- **Interactive Chessboard**: Drag-and-drop and click-to-move with legal move dots, check/last-move highlights, promotion picker, best-move & opponent-reply arrows, 3 board themes, and keyboard shortcuts (`←`, `→`, `F`).
+- **AI Explanation Layer**: Strictly grounded in Stockfish MultiPV output—explains why a move is strong, the threat created, tactical/positional ideas, expected opponent responses, and why alternatives are weaker.
+- **Tactical Motif Detection**: Forks, pins, skewers, undefended pieces, tactical sacrifices, checks, checkmates, promotions, castling, center control, and piece development.
+- **Opening Recognition & Explorer**: Curated ECO opening recognition with plans and book continuations.
+- **Full Game Review**: Move-by-move Stockfish evaluation, White/Black accuracy %, classification breakdown (`!!`, `!`, `★`, `✓`, `•`, `📖`, `?!`, `?`, `??`), and clickable key moments.
+- **Evaluation Graph**: Interactive chart across all moves (click any point to jump to that ply).
+- **Play vs Stockfish**: Play as White or Black against Stockfish Skill Level `0–20` (~600–2900 Elo).
+- **Position Comparison**: Side-by-side FEN comparison with Stockfish eval, best move, PV, material balance, and delta.
+- **PGN & FEN Import/Export + Library**: Import/export with validation, curated classic games, and `localStorage` persistence.
+
+## Development
+
+```bash
+npm install
+npm run dev      # http://localhost:5173
+npm run build    # Type-check and build production bundle to dist/
+npm run preview  # Preview the production build locally
+```
+
+## Releases
+
+GitHub Actions automatically builds and attaches `chessmind-ai-web.zip` to a GitHub Release whenever a `v*` tag is pushed or the **Build & Release** workflow is run manually.
