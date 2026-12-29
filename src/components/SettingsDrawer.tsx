@@ -1,8 +1,18 @@
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { EngineSettings } from '../types/chess';
+import {
+  canDrawOverlays,
+  isAndroidNative,
+  isFloatingBubbleRunning,
+  requestOverlayPermission,
+  startFloatingBubble,
+  stopFloatingBubble,
+} from '../plugins/floatingStudy';
 
 interface SettingsDrawerProps {
   open: boolean;
+  currentFen: string;
   settings: EngineSettings;
   onUpdate: (partial: Partial<EngineSettings>) => void;
   onClose: () => void;
@@ -10,10 +20,41 @@ interface SettingsDrawerProps {
 
 export function SettingsDrawer({
   open,
+  currentFen,
   settings,
   onUpdate,
   onClose,
 }: SettingsDrawerProps) {
+  const [bubbleRunning, setBubbleRunning] = useState(false);
+  const [bubbleMsg, setBubbleMsg] = useState<string | null>(null);
+  const isAndroid = isAndroidNative();
+
+  useEffect(() => {
+    if (!open || !isAndroid) return;
+    isFloatingBubbleRunning().then(setBubbleRunning).catch(() => {});
+  }, [open, isAndroid]);
+
+  async function handleToggleBubble() {
+    setBubbleMsg(null);
+    if (!isAndroid) {
+      setBubbleMsg('Floating bubble is available in the Android APK.');
+      return;
+    }
+    if (bubbleRunning) {
+      await stopFloatingBubble();
+      setBubbleRunning(false);
+      return;
+    }
+    const granted = await canDrawOverlays();
+    if (!granted) {
+      setBubbleMsg('Grant "Display over other apps" permission, then tap Start again.');
+      await requestOverlayPermission();
+      return;
+    }
+    const started = await startFloatingBubble(currentFen);
+    setBubbleRunning(started);
+  }
+
   if (!open) return null;
 
   return (
@@ -112,6 +153,29 @@ export function SettingsDrawer({
                 </button>
               ))}
             </div>
+          </div>
+
+          {/* Floating Study Assistant */}
+          <div className="space-y-2 pt-3 border-t border-slate-800">
+            <span className="text-slate-300 font-medium block">
+              Floating Study Assistant
+            </span>
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Opens an independent floating study bubble for manual FEN analysis. Does not read or capture other apps.
+            </p>
+            <button
+              onClick={handleToggleBubble}
+              className={`w-full py-2 rounded-lg font-semibold text-xs cursor-pointer transition-colors ${
+                bubbleRunning
+                  ? 'bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300'
+                  : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950'
+              }`}
+            >
+              {bubbleRunning ? 'Stop Floating Bubble' : 'Start Floating Study Bubble'}
+            </button>
+            {bubbleMsg && (
+              <p className="text-[10px] text-amber-300 leading-snug">{bubbleMsg}</p>
+            )}
           </div>
         </div>
       </div>

@@ -1,0 +1,402 @@
+package com.chessmind.ai;
+
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.graphics.Color;
+import android.graphics.PixelFormat;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.DisplayMetrics;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.URLEncoder;
+
+/**
+ * Independent floating study assistant bubble & compact study board window.
+ * Does NOT use MediaProjection, does NOT capture other apps' screens,
+ * and operates purely as a standalone FEN study tool.
+ */
+public class FloatingStudyService extends Service {
+    public static final String EXTRA_INITIAL_FEN = "extra_initial_fen";
+    private static final String CHANNEL_ID = "chessmind_floating_study";
+    private static final int NOTIFICATION_ID = 4102;
+    private static final String STUDY_HOST = "chessmind-study.local";
+
+    public static volatile boolean isRunning = false;
+
+    private WindowManager windowManager;
+    private View bubbleView;
+    private WindowManager.LayoutParams bubbleParams;
+    private LinearLayout panelView;
+    private WindowManager.LayoutParams panelParams;
+    private WebView studyWebView;
+    private boolean panelVisible = false;
+    private String pendingFen = "";
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        isRunning = true;
+        windowManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+        startAsForeground();
+        createBubble();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent != null && intent.hasExtra(EXTRA_INITIAL_FEN)) {
+            String fen = intent.getStringExtra(EXTRA_INITIAL_FEN);
+            if (fen != null && !fen.isEmpty()) {
+                pendingFen = fen;
+                if (panelVisible && studyWebView != null) {
+                    loadStudyUrl();
+                }
+            }
+        }
+        return START_STICKY;
+    }
+
+    private void startAsForeground() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "Floating Study Assistant",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            channel.setDescription("Quick-access floating chess study board");
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+
+        Intent openApp = new Intent(this, MainActivity.class);
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                this, 0, openApp,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(this, CHANNEL_ID)
+                : new Notification.Builder(this);
+
+        Notification notification = builder
+                .setContentTitle("ChessMind Study Bubble")
+                .setContentText("Tap bubble to open standalone FEN study board")
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentIntent(pendingIntent)
+                .setOngoing(true)
+                .build();
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(NOTIFICATION_ID, notification);
+        }
+    }
+
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()
+        );
+    }
+
+    private int overlayType() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private void createBubble() {
+        FrameLayout container = new FrameLayout(this);
+        int size = dp(56);
+
+        GradientDrawable bg = new GradientDrawable();
+        bg.setShape(GradientDrawable.OVAL);
+        bg.setColor(Color.parseColor("#0F172A"));
+        bg.setStroke(dp(2), Color.parseColor("#10B981"));
+
+        TextView icon = new TextView(this);
+        icon.setText("♞");
+        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        icon.setTextColor(Color.parseColor("#34D399"));
+        icon.setGravity(Gravity.CENTER);
+        icon.setBackground(bg);
+        icon.setElevation(dp(8));
+
+        container.addView(icon, new FrameLayout.LayoutParams(size, size));
+        bubbleView = container;
+
+        bubbleParams = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+                PixelFormat.TRANSLUCENT
+        );
+        bubbleParams.gravity = Gravity.TOP | Gravity.START;
+        bubbleParams.x = dp(16);
+        bubbleParams.y = dp(180);
+
+        bubbleView.setOnTouchListener(new View.OnTouchListener() {
+            private int startX, startY;
+            private float touchX, touchY;
+            private boolean moved;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = bubbleParams.x;
+                        startY = bubbleParams.y;
+                        touchX = event.getRawX();
+                        touchY = event.getRawY();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        int dx = Math.round(event.getRawX() - touchX);
+                        int dy = Math.round(event.getRawY() - touchY);
+                        if (Math.abs(dx) > 8 || Math.abs(dy) > 8) moved = true;
+                        bubbleParams.x = startX + dx;
+                        bubbleParams.y = startY + dy;
+                        windowManager.updateViewLayout(bubbleView, bubbleParams);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!moved) togglePanel();
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        windowManager.addView(bubbleView, bubbleParams);
+    }
+
+    @SuppressLint({"SetJavaScriptEnabled", "ClickableViewAccessibility"})
+    private void createPanel() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        int width = Math.min(dp(340), (int) (dm.widthPixels * 0.92));
+        int height = Math.min(dp(540), (int) (dm.heightPixels * 0.78));
+
+        panelView = new LinearLayout(this);
+        panelView.setOrientation(LinearLayout.VERTICAL);
+
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setCornerRadius(dp(16));
+        cardBg.setColor(Color.parseColor("#0B0F19"));
+        cardBg.setStroke(dp(1), Color.parseColor("#334155"));
+        panelView.setBackground(cardBg);
+        panelView.setClipToOutline(true);
+
+        // Draggable header bar
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setBackgroundColor(Color.parseColor("#0F172A"));
+        header.setPadding(dp(12), dp(8), dp(8), dp(8));
+
+        TextView title = new TextView(this);
+        title.setText("♞ Study Assistant");
+        title.setTextColor(Color.parseColor("#F1F5F9"));
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f
+        );
+        header.addView(title, titleLp);
+
+        TextView openBtn = makeHeaderButton("↗");
+        openBtn.setOnClickListener(v -> {
+            Intent i = new Intent(this, MainActivity.class);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            startActivity(i);
+            hidePanel();
+        });
+        header.addView(openBtn);
+
+        TextView minBtn = makeHeaderButton("—");
+        minBtn.setOnClickListener(v -> hidePanel());
+        header.addView(minBtn);
+
+        TextView closeBtn = makeHeaderButton("✕");
+        closeBtn.setTextColor(Color.parseColor("#FDA4AF"));
+        closeBtn.setOnClickListener(v -> stopSelf());
+        header.addView(closeBtn);
+
+        // Allow dragging the floating study window by its header bar
+        header.setOnTouchListener(new View.OnTouchListener() {
+            private int startX, startY;
+            private float touchX, touchY;
+
+            @Override
+            public boolean onTouch(View v, MotionEvent event) {
+                switch (event.getAction()) {
+                    case MotionEvent.ACTION_DOWN:
+                        startX = panelParams.x;
+                        startY = panelParams.y;
+                        touchX = event.getRawX();
+                        touchY = event.getRawY();
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        panelParams.x = startX + Math.round(event.getRawX() - touchX);
+                        panelParams.y = startY + Math.round(event.getRawY() - touchY);
+                        windowManager.updateViewLayout(panelView, panelParams);
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        panelView.addView(header, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ));
+
+        // Standalone WebView loading bundled assets/public/index.html?floating=study
+        studyWebView = new WebView(this);
+        studyWebView.setBackgroundColor(Color.parseColor("#0B0F19"));
+        WebSettings settings = studyWebView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+
+        studyWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (uri != null && STUDY_HOST.equals(uri.getHost())) {
+                    String path = uri.getPath();
+                    if (path == null || path.isEmpty() || "/".equals(path)) {
+                        path = "/index.html";
+                    }
+                    String assetPath = "public" + path;
+                    try {
+                        InputStream is = getAssets().open(assetPath);
+                        String mime = guessMimeType(path);
+                        return new WebResourceResponse(mime, "UTF-8", is);
+                    } catch (IOException ignored) {
+                        return null;
+                    }
+                }
+                return null;
+            }
+        });
+
+        panelView.addView(studyWebView, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f
+        ));
+
+        panelParams = new WindowManager.LayoutParams(
+                width,
+                height,
+                overlayType(),
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                PixelFormat.TRANSLUCENT
+        );
+        panelParams.gravity = Gravity.TOP | Gravity.START;
+        panelParams.x = Math.max(dp(8), (dm.widthPixels - width) / 2);
+        panelParams.y = dp(90);
+        panelParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+
+        windowManager.addView(panelView, panelParams);
+        loadStudyUrl();
+        panelVisible = true;
+    }
+
+    private void loadStudyUrl() {
+        if (studyWebView == null) return;
+        String url = "https://" + STUDY_HOST + "/index.html?floating=study";
+        if (pendingFen != null && !pendingFen.isEmpty()) {
+            try {
+                url += "&fen=" + URLEncoder.encode(pendingFen, "UTF-8");
+            } catch (Exception ignored) {
+            }
+        }
+        studyWebView.loadUrl(url);
+    }
+
+    private TextView makeHeaderButton(String label) {
+        TextView btn = new TextView(this);
+        btn.setText(label);
+        btn.setTextColor(Color.parseColor("#CBD5E1"));
+        btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        btn.setGravity(Gravity.CENTER);
+        btn.setPadding(dp(10), dp(4), dp(10), dp(4));
+        return btn;
+    }
+
+    private String guessMimeType(String path) {
+        if (path.endsWith(".html")) return "text/html";
+        if (path.endsWith(".js") || path.endsWith(".mjs")) return "application/javascript";
+        if (path.endsWith(".css")) return "text/css";
+        if (path.endsWith(".wasm")) return "application/wasm";
+        if (path.endsWith(".svg")) return "image/svg+xml";
+        if (path.endsWith(".png")) return "image/png";
+        if (path.endsWith(".json")) return "application/json";
+        return "application/octet-stream";
+    }
+
+    private void togglePanel() {
+        if (panelVisible) {
+            hidePanel();
+        } else if (panelView == null) {
+            createPanel();
+        } else {
+            panelView.setVisibility(View.VISIBLE);
+            panelVisible = true;
+        }
+    }
+
+    private void hidePanel() {
+        if (panelView != null) {
+            panelView.setVisibility(View.GONE);
+            panelVisible = false;
+        }
+    }
+
+    @Override
+    public void onDestroy() {
+        super.onDestroy();
+        isRunning = false;
+        if (studyWebView != null) {
+            studyWebView.destroy();
+            studyWebView = null;
+        }
+        if (panelView != null && windowManager != null) {
+            try { windowManager.removeView(panelView); } catch (Exception ignored) {}
+            panelView = null;
+        }
+        if (bubbleView != null && windowManager != null) {
+            try { windowManager.removeView(bubbleView); } catch (Exception ignored) {}
+            bubbleView = null;
+        }
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

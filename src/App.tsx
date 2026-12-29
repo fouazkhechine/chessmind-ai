@@ -619,6 +619,7 @@ export default function App() {
 
       <SettingsDrawer
         open={showSettings}
+        currentFen={currentFen}
         settings={settings}
         onUpdate={updateSettings}
         onClose={() => setShowSettings(false)}
